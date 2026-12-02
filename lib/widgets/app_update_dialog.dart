@@ -11,12 +11,50 @@ class AppUpdateDialog extends StatefulWidget {
     required this.updateInfo,
   });
 
-  static Future<void> show(BuildContext context, AppUpdateInfo info) {
-    return showDialog(
-      context: context,
-      barrierDismissible: !info.forceUpdate,
-      builder: (ctx) => AppUpdateDialog(updateInfo: info),
-    );
+  static bool isShowing = false;
+  static bool _hasAutoCheckedThisSession = false;
+
+  static Future<void> show(BuildContext context, AppUpdateInfo info) async {
+    if (isShowing) return;
+    isShowing = true;
+    try {
+      await showDialog(
+        context: context,
+        barrierDismissible: !info.forceUpdate,
+        builder: (ctx) => AppUpdateDialog(updateInfo: info),
+      );
+    } finally {
+      isShowing = false;
+    }
+  }
+
+  static Future<void> checkAndShowAuto(
+    BuildContext context, {
+    Duration delay = const Duration(milliseconds: 600),
+    bool ignoreDismissed = false,
+  }) async {
+    if (_hasAutoCheckedThisSession || isShowing) return;
+    _hasAutoCheckedThisSession = true;
+    if (delay > Duration.zero) {
+      await Future.delayed(delay);
+    }
+    if (!context.mounted || isShowing) return;
+    try {
+      final info = await AppUpdateService().checkForUpdate();
+      if (!info.hasUpdate || !context.mounted) return;
+      if (!ignoreDismissed && !info.forceUpdate) {
+        final prefs = await SharedPreferences.getInstance();
+        final dismissedCode = prefs.getInt('dismissed_update_code') ?? 0;
+        if (dismissedCode >= info.latestVersionCode) {
+          return;
+        }
+      }
+      if (context.mounted) {
+        await show(context, info);
+      }
+    } catch (_) {
+      _hasAutoCheckedThisSession = false;
+    }
   }
 
   @override
@@ -82,7 +120,9 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return Dialog(
+    return PopScope(
+      canPop: !widget.updateInfo.forceUpdate && !_isDownloading,
+      child: Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       backgroundColor: const Color(0xFF131D2E),
       elevation: 16,
@@ -359,6 +399,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
             ],
           ],
         ),
+      ),
       ),
     );
   }

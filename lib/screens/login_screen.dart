@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../services/app_update_service.dart';
 import '../services/license_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/url_helper.dart';
+import '../widgets/app_update_dialog.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -18,12 +20,57 @@ class _LoginScreenState extends State<LoginScreen> {
 
   String _machineCode = 'កំពុងបង្កើត...';
   bool _isActivating = false;
+  bool _isCheckingUpdate = false;
   String? _errorMessage;
 
   @override
   void initState() {
     super.initState();
     _loadMachineCode();
+    AppUpdateService.initVersion().then((_) {
+      if (mounted) setState(() {});
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        AppUpdateDialog.checkAndShowAuto(
+          context,
+          delay: const Duration(milliseconds: 500),
+          ignoreDismissed: true,
+        );
+      }
+    });
+  }
+
+  Future<void> _manualCheckUpdate() async {
+    if (_isCheckingUpdate) return;
+    setState(() => _isCheckingUpdate = true);
+    try {
+      final info = await AppUpdateService().checkForUpdate();
+      if (!mounted) return;
+      if (info.hasUpdate) {
+        await AppUpdateDialog.show(context, info);
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('អ្នកកំពុងប្រើ Version ថ្មីបំផុត (v${AppUpdateService.currentVersion}) រួចហើយ!'),
+            backgroundColor: const Color(0xFF0F2636),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('មិនអាចពិនិត្យ Update បានទេ សូមពិនិត្យអ៊ីនធឺណិត!'),
+            backgroundColor: Color(0xFF3A1219),
+            duration: Duration(seconds: 2),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isCheckingUpdate = false);
+    }
   }
 
   @override
@@ -469,6 +516,39 @@ class _LoginScreenState extends State<LoginScreen> {
                       fontSize: 11,
                       color: AppTheme.textMuted,
                       height: 1.45,
+                    ),
+                  ),
+
+                  const SizedBox(height: 10),
+
+                  // Version badge + manual check for update on LoginScreen
+                  Center(
+                    child: TextButton.icon(
+                      onPressed: _isCheckingUpdate ? null : _manualCheckUpdate,
+                      icon: _isCheckingUpdate
+                          ? const SizedBox(
+                              width: 13,
+                              height: 13,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 1.8,
+                                color: AppTheme.cyanAccent,
+                              ),
+                            )
+                          : const Icon(
+                              Icons.system_update_rounded,
+                              size: 15,
+                              color: AppTheme.cyanAccent,
+                            ),
+                      label: Text(
+                        _isCheckingUpdate
+                            ? 'កំពុងពិនិត្យ Version ថ្មី...'
+                            : 'ពិនិត្យ Update (v${AppUpdateService.currentVersion})',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppTheme.cyanAccent,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                     ),
                   ),
                 ],

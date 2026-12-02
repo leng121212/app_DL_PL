@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/drama_models.dart';
 import '../services/app_update_service.dart';
@@ -48,22 +47,14 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     _loadCatalog();
 
-    // Auto-check for update on startup (delayed 3s)
-    Future.delayed(const Duration(seconds: 3), () async {
-      if (!mounted) return;
-      try {
-        final info = await AppUpdateService().checkForUpdate();
-        if (info.hasUpdate && mounted) {
-          final prefs = await SharedPreferences.getInstance();
-          final dismissedCode = prefs.getInt('dismissed_update_code') ?? 0;
-          if (!info.forceUpdate && dismissedCode >= info.latestVersionCode) {
-            return;
-          }
-          if (mounted) {
-            AppUpdateDialog.show(context, info);
-          }
-        }
-      } catch (_) {}
+    // Auto-check for update on startup (if not already prompted on LoginScreen)
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        AppUpdateDialog.checkAndShowAuto(
+          context,
+          delay: const Duration(seconds: 2),
+        );
+      }
     });
   }
 
