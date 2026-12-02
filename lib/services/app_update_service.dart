@@ -30,8 +30,8 @@ class AppUpdateInfo {
 }
 
 class AppUpdateService {
-  static String currentVersion = '1.2.3';
-  static int currentVersionCode = 25;
+  static String currentVersion = '1.2.4';
+  static int currentVersionCode = 26;
   static bool _hasLoadedAppVersion = false;
 
   static const _channel = MethodChannel('com.trabekprey.downloader/storage');

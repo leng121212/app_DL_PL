@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:url_launcher/url_launcher.dart';
 import '../services/license_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/url_helper.dart';
@@ -12,200 +11,98 @@ class LoginScreen extends StatefulWidget {
   State<LoginScreen> createState() => _LoginScreenState();
 }
 
-class _LoginScreenState extends State<LoginScreen> with WidgetsBindingObserver {
+class _LoginScreenState extends State<LoginScreen> {
   final LicenseService _licenseService = LicenseService.instance;
-  bool _isLoggingIn = false;
-  bool _isCheckingNow = false;
-  String? _statusMessage;
+  final TextEditingController _emailController = TextEditingController();
+  final TextEditingController _codeController = TextEditingController();
+
+  String _machineCode = 'កំពុងបង្កើត...';
+  bool _isActivating = false;
   String? _errorMessage;
-  AuthSessionInfo? _currentInfo;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    _restorePendingSession();
+    _loadMachineCode();
   }
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
+    _emailController.dispose();
+    _codeController.dispose();
     super.dispose();
   }
 
-  Future<void> _restorePendingSession() async {
-    final pending = await _licenseService.loadPendingSession();
-    if (pending != null && mounted) {
-      setState(() {
-        _currentInfo = pending;
-        _isLoggingIn = true;
-        _statusMessage = 'កំពុងពិនិត្យការបញ្ជាក់ពី Google...';
-      });
-      _checkNow();
-    }
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      if (_currentInfo != null || _isLoggingIn) {
-        _checkNow();
-      } else {
-        _restorePendingSession();
-      }
-    }
-  }
-
-  Future<void> _checkNow() async {
-    if (_isCheckingNow) return;
-    if (_currentInfo == null) {
-      _currentInfo = await _licenseService.loadPendingSession();
-      if (_currentInfo == null) return;
-    }
-
-    if (_licenseService.state.isLoggedIn) {
-      if (mounted) {
-        setState(() {
-          _isLoggingIn = false;
-          _statusMessage = 'ការចូលគណនីជោគជ័យ! កំពុងបើកកម្មវិធី...';
-        });
-      }
-      return;
-    }
-
-    _isCheckingNow = true;
+  Future<void> _loadMachineCode() async {
+    final code = await _licenseService.getMachineCode();
     if (mounted) {
       setState(() {
-        _statusMessage = 'កំពុងពិនិត្យការបញ្ជាក់ពី Google...';
+        _machineCode = code;
       });
     }
+  }
 
-    try {
-      final ok = await _licenseService.pollLogin(_currentInfo!);
-      if (ok || _licenseService.state.isLoggedIn) {
-        if (mounted) {
-          setState(() {
-            _isLoggingIn = false;
-            _statusMessage = 'ការចូលគណនីជោគជ័យ! កំពុងបើកកម្មវិធី...';
-          });
-        }
-        await _licenseService.clearPendingSession();
-        return;
+  void _copyMachineCode() {
+    Clipboard.setData(ClipboardData(text: _machineCode));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('បានចម្លងកូដម៉ាស៊ីន៖ $_machineCode'),
+        backgroundColor: const Color(0xFF0F2636),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  void _copyForAdmin() {
+    final email = _emailController.text.trim().isNotEmpty
+        ? _emailController.text.trim()
+        : '(សូមបញ្ចូល Gmail របស់អ្នក)';
+    final text = 'Tools: App Download APK\nMachine Code: $_machineCode\nGmail: $email';
+    Clipboard.setData(ClipboardData(text: text));
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('បានចម្លង (កូដម៉ាស៊ីន + Gmail) រួចរាល់! សូមផ្ញើទៅកាន់ Admin'),
+        backgroundColor: Color(0xFF0F2636),
+        duration: Duration(seconds: 3),
+      ),
+    );
+  }
+
+  Future<void> _pasteLicenseCode() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text?.trim() ?? '';
+    if (text.isEmpty) return;
+    _codeController.text = text;
+    if (_emailController.text.trim().isEmpty) {
+      final m = RegExp(r'Gmail[^:\n]*:\s*([^\s\n]+@[^\s\n]+)', caseSensitive: false).firstMatch(text);
+      if (m != null && m.group(1) != null) {
+        _emailController.text = m.group(1)!.trim();
       }
-      if (_licenseService.state.denialMessage != null) {
-        if (mounted) {
-          setState(() {
-            _isLoggingIn = false;
-            _errorMessage = _licenseService.state.denialMessage;
-            _statusMessage = null;
-          });
-        }
-        await _licenseService.clearPendingSession();
-        return;
-      }
-    } catch (_) {
-      // Don't kill state on network hiccup during app switch
-    } finally {
-      if (mounted) {
-        _isCheckingNow = false;
-      }
+    }
+    if (mounted) {
+      setState(() => _errorMessage = null);
     }
   }
 
-  void _cancelLogin() {
+  Future<void> _activate() async {
+    FocusScope.of(context).unfocus();
     setState(() {
-      _isLoggingIn = false;
-      _statusMessage = null;
-      _currentInfo = null;
-    });
-    _licenseService.clearPendingSession();
-  }
-
-  void _startGoogleLogin() async {
-    setState(() {
-      _isLoggingIn = true;
+      _isActivating = true;
       _errorMessage = null;
-      _statusMessage = 'កំពុងរៀបចំការចូលគណនី...';
     });
 
-    final info = await _licenseService.startLogin();
-    if (info == null) {
-      if (mounted) {
-        setState(() {
-          _isLoggingIn = false;
-          _errorMessage = 'មិនអាចភ្ជាប់ទៅកាន់ម៉ាស៊ីនបម្រើ License បានទេ។ សូមពិនិត្យមើលអ៊ីនធឺណិតទូរសព្ទ។';
-          _statusMessage = null;
-        });
+    final res = await _licenseService.activateLicense(
+      email: _emailController.text.trim(),
+      licenseCode: _codeController.text.trim(),
+    );
+
+    if (!mounted) return;
+    setState(() {
+      _isActivating = false;
+      if (!res.ok) {
+        _errorMessage = res.errorMessage ?? 'License Code ឬ Gmail មិនត្រឹមត្រូវទេ!';
       }
-      return;
-    }
-
-    _currentInfo = info;
-    final launched = await openSafeUrl(info.loginUrl);
-
-    if (mounted) {
-      setState(() {
-        if (launched) {
-          _statusMessage = 'សូមជ្រើសរើស Gmail របស់អ្នកក្នុង Browser...\nពេលរួចរាល់ សូមត្រឡប់មកកម្មវិធីវិញ';
-        } else {
-          _statusMessage = 'សូមចុចប៊ូតុង "បើក Browser ផ្ទាល់" ឬ "ចម្លង Link" ខាងក្រោម ដើម្បីជ្រើសរើស Gmail៖';
-        }
-      });
-    }
-
-    // Poll for completion (up to 120 attempts = 240 seconds)
-    for (int i = 0; i < 120; i++) {
-      await Future.delayed(const Duration(seconds: 2));
-      if (!mounted) return;
-
-      if (_licenseService.state.isLoggedIn) {
-        setState(() {
-          _isLoggingIn = false;
-          _statusMessage = 'ការចូលគណនីជោគជ័យ! កំពុងបើកកម្មវិធី...';
-        });
-        await _licenseService.clearPendingSession();
-        return;
-      }
-
-      // Avoid collision if _checkNow is currently running
-      if (_isCheckingNow) {
-        continue;
-      }
-
-      final ok = await _licenseService.pollLogin(info);
-      if (ok || _licenseService.state.isLoggedIn) {
-        if (mounted) {
-          setState(() {
-            _isLoggingIn = false;
-            _statusMessage = 'ការចូលគណនីជោគជ័យ! កំពុងបើកកម្មវិធី...';
-          });
-        }
-        await _licenseService.clearPendingSession();
-        return;
-      }
-
-      // If server explicitly denied (e.g. DEVICE_MISMATCH or NO_LICENSE)
-      if (_licenseService.state.denialMessage != null) {
-        if (mounted) {
-          setState(() {
-            _isLoggingIn = false;
-            _errorMessage = _licenseService.state.denialMessage;
-            _statusMessage = null;
-          });
-        }
-        await _licenseService.clearPendingSession();
-        return;
-      }
-    }
-
-    if (mounted) {
-      setState(() {
-        _isLoggingIn = false;
-        _errorMessage = 'ផុតកំណត់ពេលរង់ចាំ។ សូមចុចសាកល្បងម្ដងទៀត។';
-        _statusMessage = null;
-      });
-    }
-    await _licenseService.clearPendingSession();
+    });
   }
 
   void _contactTelegram() async {
@@ -235,27 +132,27 @@ class _LoginScreenState extends State<LoginScreen> with WidgetsBindingObserver {
         child: SafeArea(
           child: Center(
             child: SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+              padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 18),
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   // App Icon / Logo
                   Container(
-                    width: 110,
-                    height: 110,
+                    width: 88,
+                    height: 88,
                     decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(26),
+                      borderRadius: BorderRadius.circular(22),
                       boxShadow: [
                         BoxShadow(
                           color: AppTheme.cyanAccent.withOpacity(0.25),
-                          blurRadius: 24,
+                          blurRadius: 22,
                           spreadRadius: 2,
-                          offset: const Offset(0, 8),
+                          offset: const Offset(0, 6),
                         ),
                       ],
                     ),
                     child: ClipRRect(
-                      borderRadius: BorderRadius.circular(26),
+                      borderRadius: BorderRadius.circular(22),
                       child: Image.asset(
                         'assets/Trabekprey_DL_App.png',
                         fit: BoxFit.cover,
@@ -264,7 +161,7 @@ class _LoginScreenState extends State<LoginScreen> with WidgetsBindingObserver {
                           fit: BoxFit.cover,
                           errorBuilder: (_, __, ___) => const Icon(
                             Icons.download_for_offline_rounded,
-                            size: 80,
+                            size: 72,
                             color: AppTheme.cyanAccent,
                           ),
                         ),
@@ -272,50 +169,48 @@ class _LoginScreenState extends State<LoginScreen> with WidgetsBindingObserver {
                     ),
                   ),
 
-                  const SizedBox(height: 20),
+                  const SizedBox(height: 14),
 
-                  // App Title
                   const Text(
-                    'Trabekprey-DL Pro',
+                    'App Download APK',
                     style: TextStyle(
-                      fontSize: 24,
+                      fontSize: 22,
                       fontWeight: FontWeight.w900,
                       color: Colors.white,
-                      letterSpacing: 0.5,
+                      letterSpacing: 0.4,
                     ),
                   ),
 
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 4),
 
-                  // Subtitle
                   const Text(
-                    'កម្មវិធីទាញយករឿងខ្លីចិន (Hongguo & 20+ Web)',
+                    'Activate License ដោយប្រើកូដម៉ាស៊ីន + Gmail',
                     textAlign: TextAlign.center,
                     style: TextStyle(
-                      fontSize: 13,
+                      fontSize: 12.5,
                       color: AppTheme.textSecondary,
                     ),
                   ),
 
-                  const SizedBox(height: 24),
+                  const SizedBox(height: 14),
 
-                  // Single Device Notice Badge
+                  // Single Device Badge
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                     decoration: BoxDecoration(
                       color: const Color(0xFF16233B),
                       borderRadius: BorderRadius.circular(20),
-                      border: Border.all(color: AppTheme.cyanAccent.withOpacity(0.3)),
+                      border: Border.all(color: AppTheme.cyanAccent.withOpacity(0.35)),
                     ),
                     child: const Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.devices_other, size: 16, color: AppTheme.cyanAccent),
-                        SizedBox(width: 8),
+                        Icon(Icons.devices_other, size: 15, color: AppTheme.cyanAccent),
+                        SizedBox(width: 6),
                         Text(
-                          'គណនី ១ ប្រើប្រាស់បានតែលើ ១ Device ប៉ុណ្ណោះ',
+                          'License Code ១ ប្រើបានតែលើ ១ Device ប៉ុណ្ណោះ',
                           style: TextStyle(
-                            fontSize: 11.5,
+                            fontSize: 11,
                             fontWeight: FontWeight.w600,
                             color: AppTheme.cyanAccent,
                           ),
@@ -324,29 +219,84 @@ class _LoginScreenState extends State<LoginScreen> with WidgetsBindingObserver {
                     ),
                   ),
 
-                  const SizedBox(height: 20),
+                  const SizedBox(height: 16),
 
-                  // Error / Denial Message Box
-                  if (displayError != null) ...[
+                  // Machine Code Card
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF101B2E),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: AppTheme.cyanAccent.withOpacity(0.4)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'កូដម៉ាស៊ីនរបស់អ្នក (Machine Code):',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: AppTheme.textSecondary,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: SelectableText(
+                                _machineCode,
+                                style: const TextStyle(
+                                  fontFamily: 'monospace',
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: 1.4,
+                                  color: AppTheme.cyanAccent,
+                                ),
+                              ),
+                            ),
+                            ElevatedButton.icon(
+                              onPressed: _copyMachineCode,
+                              icon: const Icon(Icons.copy_rounded, size: 15),
+                              label: const Text('ចម្លង', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: AppTheme.cyanAccent.withOpacity(0.18),
+                                foregroundColor: AppTheme.cyanAccent,
+                                elevation: 0,
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  const SizedBox(height: 14),
+
+                  // Error Box
+                  if (displayError != null && displayError.isNotEmpty) ...[
                     Container(
                       width: double.infinity,
-                      padding: const EdgeInsets.all(14),
+                      padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
                         color: const Color(0xFF38121A),
-                        borderRadius: BorderRadius.circular(14),
+                        borderRadius: BorderRadius.circular(12),
                         border: Border.all(color: AppTheme.redDanger.withOpacity(0.6)),
                       ),
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Icon(Icons.error_outline, color: AppTheme.redDanger, size: 22),
-                          const SizedBox(width: 10),
+                          const Icon(Icons.error_outline, color: AppTheme.redDanger, size: 20),
+                          const SizedBox(width: 8),
                           Expanded(
                             child: Text(
                               displayError,
                               style: const TextStyle(
                                 color: Color(0xFFFECDD3),
-                                fontSize: 12.5,
+                                fontSize: 12,
                                 height: 1.4,
                               ),
                             ),
@@ -354,240 +304,171 @@ class _LoginScreenState extends State<LoginScreen> with WidgetsBindingObserver {
                         ],
                       ),
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 14),
                   ],
 
-                  // Waiting Status Message Box
-                  if (_statusMessage != null) ...[
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF0F2636),
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: AppTheme.cyanAccent.withOpacity(0.5)),
-                      ),
-                      child: Column(
-                        children: [
-                          Row(
-                            children: [
-                              const SizedBox(
-                                width: 20,
-                                height: 20,
-                                child: CircularProgressIndicator(strokeWidth: 2, color: AppTheme.cyanAccent),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Text(
-                                  _statusMessage!,
-                                  style: const TextStyle(
-                                    color: Color(0xFFA5F3FC),
-                                    fontSize: 12,
-                                    height: 1.4,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 12),
-                          if (_currentInfo != null) ...[
-                            Row(
-                              children: [
-                                Expanded(
-                                  flex: 3,
-                                  child: SizedBox(
-                                    height: 38,
-                                    child: ElevatedButton.icon(
-                                      onPressed: () => openSafeUrl(_currentInfo!.loginUrl),
-                                      style: ElevatedButton.styleFrom(
-                                        backgroundColor: AppTheme.cyanAccent,
-                                        foregroundColor: const Color(0xFF041019),
-                                        elevation: 2,
-                                        shape: RoundedRectangleBorder(
-                                          borderRadius: BorderRadius.circular(10),
-                                        ),
-                                      ),
-                                      icon: const Icon(Icons.open_in_browser, size: 18),
-                                      label: const Text(
-                                        'បើក Browser ផ្ទាល់',
-                                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  flex: 2,
-                                  child: SizedBox(
-                                    height: 38,
-                                    child: OutlinedButton.icon(
-                                      onPressed: () {
-                                        Clipboard.setData(ClipboardData(text: _currentInfo!.loginUrl));
-                                        ScaffoldMessenger.of(context).showSnackBar(
-                                          const SnackBar(
-                                            content: Text('បានចម្លង Link រួចរាល់! លោកអ្នកអាចយកទៅបើកក្នុង Browser ណាដែលអ្នកចង់បាន'),
-                                            duration: Duration(seconds: 3),
-                                            backgroundColor: Color(0xFF0F2636),
-                                          ),
-                                        );
-                                      },
-                                      style: OutlinedButton.styleFrom(
-                                        foregroundColor: AppTheme.cyanAccent,
-                                        side: BorderSide(color: AppTheme.cyanAccent.withOpacity(0.5)),
-                                        shape: RoundedRectangleBorder(
-                                          borderRadius: BorderRadius.circular(10),
-                                        ),
-                                      ),
-                                      icon: const Icon(Icons.copy, size: 15),
-                                      label: const Text('ចម្លង Link', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 10),
-                          ],
-                          Row(
-                            children: [
-                              Expanded(
-                                flex: 3,
-                                child: SizedBox(
-                                  height: 40,
-                                  child: ElevatedButton.icon(
-                                    onPressed: _isCheckingNow ? null : _checkNow,
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: const Color(0xFF0284C7),
-                                      foregroundColor: Colors.white,
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(10),
-                                      ),
-                                    ),
-                                    icon: _isCheckingNow
-                                        ? const SizedBox(
-                                            width: 16,
-                                            height: 16,
-                                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                                          )
-                                        : const Icon(Icons.check_circle_outline, size: 18),
-                                    label: const Text(
-                                      'ពិនិត្យភ្លាមៗ',
-                                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                flex: 2,
-                                child: SizedBox(
-                                  height: 40,
-                                  child: OutlinedButton(
-                                    onPressed: _cancelLogin,
-                                    style: OutlinedButton.styleFrom(
-                                      foregroundColor: AppTheme.textSecondary,
-                                      side: const BorderSide(color: AppTheme.cardBorder),
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(10),
-                                      ),
-                                    ),
-                                    child: const Text('បោះបង់', style: TextStyle(fontSize: 12)),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
+                  // Gmail Field
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: const Text(
+                      'Gmail របស់អ្នក (ត្រូវដូច Gmail ដែលផ្ញើទៅ Admin):',
+                      style: TextStyle(fontSize: 12, color: AppTheme.textSecondary, fontWeight: FontWeight.w600),
                     ),
-                    const SizedBox(height: 16),
-                  ],
-
-                  // Continue with Google Button
-                  SizedBox(
-                    width: double.infinity,
-                    height: 52,
-                    child: ElevatedButton(
-                      onPressed: _isLoggingIn ? null : _startGoogleLogin,
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.white,
-                        foregroundColor: const Color(0xFF1E293B),
-                        elevation: 4,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
-                        ),
+                  ),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: _emailController,
+                    keyboardType: TextInputType.emailAddress,
+                    style: const TextStyle(color: Colors.white, fontSize: 14),
+                    decoration: InputDecoration(
+                      hintText: 'example@gmail.com',
+                      hintStyle: TextStyle(color: Colors.white.withOpacity(0.35)),
+                      prefixIcon: const Icon(Icons.email_outlined, color: AppTheme.cyanAccent, size: 20),
+                      filled: true,
+                      fillColor: const Color(0xFF11192B),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: const BorderSide(color: AppTheme.cardBorder),
                       ),
-                      child: _isLoggingIn
-                          ? const SizedBox(
-                              width: 22,
-                              height: 22,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2.5,
-                                color: Color(0xFF1E293B),
-                              ),
-                            )
-                          : Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Image.asset(
-                                  'assets/google_logo.png',
-                                  width: 22,
-                                  height: 22,
-                                  errorBuilder: (_, __, ___) => const Icon(
-                                    Icons.g_mobiledata,
-                                    size: 26,
-                                    color: Colors.red,
-                                  ),
-                                ),
-                                const SizedBox(width: 12),
-                                const Text(
-                                  'Continue with Google (ចូលគណនី)',
-                                  style: TextStyle(
-                                    fontSize: 14.5,
-                                    fontWeight: FontWeight.w800,
-                                    letterSpacing: 0.2,
-                                  ),
-                                ),
-                              ],
-                            ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: const BorderSide(color: AppTheme.cardBorder),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: const BorderSide(color: AppTheme.cyanAccent, width: 1.4),
+                      ),
                     ),
                   ),
 
                   const SizedBox(height: 14),
 
-                  // Telegram Support Button
+                  // License Code Field
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        'License Code ពី Admin:',
+                        style: TextStyle(fontSize: 12, color: AppTheme.textSecondary, fontWeight: FontWeight.w600),
+                      ),
+                      TextButton.icon(
+                        onPressed: _pasteLicenseCode,
+                        icon: const Icon(Icons.content_paste_rounded, size: 15, color: AppTheme.cyanAccent),
+                        label: const Text('Paste', style: TextStyle(fontSize: 12, color: AppTheme.cyanAccent)),
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: _codeController,
+                    minLines: 3,
+                    maxLines: 5,
+                    style: const TextStyle(color: Colors.white, fontSize: 12, fontFamily: 'monospace'),
+                    decoration: InputDecoration(
+                      hintText: 'បិទភ្ជាប់ License Code ដែល Admin បានផ្ញើមកទីនេះ...',
+                      hintStyle: TextStyle(color: Colors.white.withOpacity(0.35), fontFamily: null),
+                      filled: true,
+                      fillColor: const Color(0xFF11192B),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: const BorderSide(color: AppTheme.cardBorder),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: const BorderSide(color: AppTheme.cardBorder),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: const BorderSide(color: AppTheme.cyanAccent, width: 1.4),
+                      ),
+                    ),
+                  ),
+
+                  const SizedBox(height: 16),
+
+                  // Activate Button
                   SizedBox(
                     width: double.infinity,
-                    height: 48,
+                    height: 50,
+                    child: ElevatedButton.icon(
+                      onPressed: _isActivating ? null : _activate,
+                      icon: _isActivating
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                            )
+                          : const Icon(Icons.vpn_key_rounded, size: 20),
+                      label: Text(
+                        _isActivating ? 'កំពុងផ្ទៀងផ្ទាត់...' : 'Activate License',
+                        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppTheme.cyanAccent,
+                        foregroundColor: const Color(0xFF05131E),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                    ),
+                  ),
+
+                  const SizedBox(height: 10),
+
+                  // Copy Machine Code + Gmail for Admin
+                  SizedBox(
+                    width: double.infinity,
+                    height: 44,
+                    child: OutlinedButton.icon(
+                      onPressed: _copyForAdmin,
+                      icon: const Icon(Icons.send_rounded, size: 17, color: AppTheme.cyanAccent),
+                      label: const Text(
+                        'ចម្លង (កូដម៉ាស៊ីន + Gmail) ផ្ញើទៅ Admin',
+                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: AppTheme.cyanAccent),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        side: BorderSide(color: AppTheme.cyanAccent.withOpacity(0.5)),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                    ),
+                  ),
+
+                  const SizedBox(height: 10),
+
+                  // Contact Admin on Telegram
+                  SizedBox(
+                    width: double.infinity,
+                    height: 44,
                     child: OutlinedButton.icon(
                       onPressed: _contactTelegram,
                       icon: const Icon(Icons.telegram, size: 20, color: Color(0xFF24A1DE)),
                       label: const Text(
-                        'ទាក់ទង Admin ដើម្បី Activate License',
+                        'ទាក់ទង Admin តាម Telegram (@Chhunleng1122)',
                         style: TextStyle(
-                          fontSize: 13,
+                          fontSize: 12.5,
                           fontWeight: FontWeight.bold,
                           color: Color(0xFF24A1DE),
                         ),
                       ),
                       style: OutlinedButton.styleFrom(
                         side: const BorderSide(color: Color(0xFF24A1DE), width: 1.2),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
-                        ),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                       ),
                     ),
                   ),
 
-                  const SizedBox(height: 24),
+                  const SizedBox(height: 14),
 
-                  // Privacy and License instruction text
                   const Text(
-                    'សូមផ្តល់ Gmail របស់អ្នកទៅកាន់ Admin ដើម្បី Activate អាជ្ញាប័ណ្ណ។\nរាល់ទិន្នន័យត្រូវបានការពារដោយសុវត្ថិភាពខ្ពស់។',
+                    'សូមផ្ញើ កូដម៉ាស៊ីន + Gmail របស់អ្នកទៅកាន់ Admin ដើម្បីទទួលយក License Code។\nបើខុស Gmail ឬប្តូរទូរសព្ទ Code នឹងមិនអាចប្រើបានទេ។',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 11,
                       color: AppTheme.textMuted,
-                      height: 1.5,
+                      height: 1.45,
                     ),
                   ),
                 ],
