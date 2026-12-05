@@ -1,7 +1,7 @@
 {
-  "version": "1.2.0",
-  "versionCode": 22,
-  "changelog": "- ជួសជុលបញ្ហា Install ម្ដងទៀតៗៗ (Fix infinite update/install loop)\n- គាំទ្រ Auto Version Detection ពី Android System ផ្ទាល់ (លែងលោត Update ជាន់គ្នា)\n- ដំណើរការ Standalone ១០០% លើទូរស័ព្ទ ដោយមិនបាច់បើក PC Server\n- គាំទ្រ Direct CDN Play-Info API ពី Hongguo ផ្ទាល់ (720p HD MP4)\n- ពង្រឹង Auto Mirror Resolution (BMP4, BeePlaylet) សម្រាប់ភាគ VIP",
+  "version": "1.2.6",
+  "versionCode": 28,
+  "changelog": "- ជួសជុល BeePlaylet ឲ្យបង្ហាញកាតរឿង និងទាញយករឿងបានធម្មតាវិញ\n- ផ្ទាំង Auto Update លោតបង្ហាញភ្លាមៗនៅពីលើផ្ទាំង Login / Activate License តែម្ដង\n- ប្រព័ន្ធ Activate License Offline (Machine Code ទម្រង់ XXXX-XXXX-XXXX-XXXX + Gmail)",
   "downloadUrl": "https://github.com/leng121212/app_DL_PL/releases/latest/download/Trabekprey-DL-Pro-Release.apk",
   "forceUpdate": false
 }

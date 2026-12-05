@@ -20,6 +20,15 @@ class MainActivity : FlutterActivity() {
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
+                "getAndroidId" -> {
+                    try {
+                        val aid = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: ""
+                        val raw = "$aid|${Build.BRAND}|${Build.MODEL}|${Build.BOARD}"
+                        result.success(raw)
+                    } catch (e: Exception) {
+                        result.error("ANDROID_ID_ERROR", e.message, null)
+                    }
+                }
                 "getAppVersion" -> {
                     try {
                         val pInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

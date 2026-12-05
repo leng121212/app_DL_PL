@@ -27,23 +27,39 @@ class BeeplayletService {
     } else if (category == 'free') {
       endpoint = '/api/Playlet/FreeList?offset=$offset&count=24';
     } else {
-      // Default to HotList for high-quality, complete 50-150 episode series
-      endpoint = '/api/Playlet/HotList?offset=$offset&count=24';
+      // HotList currently returns empty on beeplaylet.com; use RankingList as default
+      endpoint = '/api/Playlet/RankingList?offset=$offset&count=24';
     }
 
     try {
-      final response = await http
+      var response = await http
           .get(Uri.parse('$baseUrl$endpoint'), headers: _headers)
           .timeout(const Duration(seconds: 15));
       if (response.statusCode != 200) return [];
 
-      final json = jsonDecode(utf8.decode(response.bodyBytes, allowMalformed: true));
-      final dynamic rawData = json['data'];
+      var json = jsonDecode(utf8.decode(response.bodyBytes, allowMalformed: true));
+      dynamic rawData = json['data'];
       List list = [];
       if (rawData is Map && rawData['data'] is List) {
         list = rawData['data'] as List;
       } else if (rawData is List) {
         list = rawData;
+      }
+
+      // Fallback to Latest if FreeList / selected endpoint returned empty
+      if (list.isEmpty && endpoint != '/api/Playlet/Latest?offset=$offset&count=24') {
+        response = await http
+            .get(Uri.parse('$baseUrl/api/Playlet/Latest?offset=$offset&count=24'), headers: _headers)
+            .timeout(const Duration(seconds: 15));
+        if (response.statusCode == 200) {
+          json = jsonDecode(utf8.decode(response.bodyBytes, allowMalformed: true));
+          rawData = json['data'];
+          if (rawData is Map && rawData['data'] is List) {
+            list = rawData['data'] as List;
+          } else if (rawData is List) {
+            list = rawData;
+          }
+        }
       }
 
       final List<DramaItem> items = [];

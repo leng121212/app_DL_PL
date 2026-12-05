@@ -3,7 +3,7 @@ import 'dart:io';
 import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -11,30 +11,35 @@ class LicenseState {
   const LicenseState({
     required this.isLoggedIn,
     this.email,
+    this.machineCode,
     this.status = 'none',
     this.expiresAt,
     this.denialCode,
     this.denialMessage,
-    this.isOffline = false,
+    this.isOffline = true,
   });
 
-  factory LicenseState.unauthenticated([String? code, String? message]) {
+  factory LicenseState.unauthenticated([String? code, String? message, String? machineCode]) {
     return LicenseState(
       isLoggedIn: false,
+      machineCode: machineCode,
       status: 'unauthenticated',
       denialCode: code,
       denialMessage: message,
+      isOffline: true,
     );
   }
 
   factory LicenseState.active({
     required String email,
+    required String machineCode,
     required DateTime expiresAt,
-    bool isOffline = false,
+    bool isOffline = true,
   }) {
     return LicenseState(
       isLoggedIn: true,
       email: email,
+      machineCode: machineCode,
       status: 'active',
       expiresAt: expiresAt,
       isOffline: isOffline,
@@ -43,6 +48,7 @@ class LicenseState {
 
   final bool isLoggedIn;
   final String? email;
+  final String? machineCode;
   final String status;
   final DateTime? expiresAt;
   final String? denialCode;
@@ -56,178 +62,434 @@ class LicenseState {
   }
 }
 
-class AuthSessionInfo {
-  AuthSessionInfo({
-    required this.sessionId,
-    required this.pollToken,
-    required this.loginUrl,
-    required this.verifier,
+class LicenseActivationResult {
+  const LicenseActivationResult({
+    required this.ok,
+    this.errorMessage,
+    this.code,
   });
 
-  final String sessionId;
-  final String pollToken;
-  final String loginUrl;
-  final String verifier;
-
-  Map<String, dynamic> toJson() => {
-    'session_id': sessionId,
-    'poll_token': pollToken,
-    'login_url': loginUrl,
-    'verifier': verifier,
-  };
-
-  factory AuthSessionInfo.fromJson(Map<String, dynamic> json) => AuthSessionInfo(
-    sessionId: json['session_id'] ?? '',
-    pollToken: json['poll_token'] ?? '',
-    loginUrl: json['login_url'] ?? '',
-    verifier: json['verifier'] ?? '',
-  );
+  final bool ok;
+  final String? errorMessage;
+  final String? code;
 }
 
 class LicenseService with ChangeNotifier {
   static final LicenseService instance = LicenseService._internal();
   LicenseService._internal();
 
+  // Kept for HongguoService bridge compatibility
   static const String serverUrl = 'https://license-dub-pro.onrender.com';
-  static const String productId = 'trabekprey-dl-phone';
+  static const String productId = 'app_download_apk';
+  static const String productName = 'App Download APK';
   static const String contactUrl = 'https://t.me/Chhunleng1122';
+
+  static const _storageChannel = MethodChannel('com.trabekprey.downloader/storage');
+  static const String _machineAlphabet = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  static const int _clockRollbackToleranceSeconds = 5 * 60;
+  static const int _minReasonableUnixTime = 1577836800; // 2020-01-01 UTC
+
+  // Embedded RSA-2048 Public Key for "App Download APK" (Admin Activate key/app-download-apk/public.pem)
+  static const String _rsaModulusHex =
+      'b4cd6d808193f8240c444d4e8de937775dc471d1fd525c8348e68bdb373123f9'
+      '02e3de1bb4695420c35b92a7598f2666d585b6cca1f454745087f698ed17e273'
+      'f6129bc2bb3f847de1b5cb6348f9253e1ef6be23f3d739d97aa8033867899e49'
+      '991ad01d389260351a1f443518b60e332fe59fee4ab114971fe58ea0b7f0fc0f'
+      '099e4f3e5af34e3e464c35fddf3bdd253047b2b4aab4db096421252733193c77'
+      '571b2bde4b7adc6160755e8fd87e5cd0b42415eb9d08305e638b0b932ed6a402'
+      '1cb5f602a3db684d2c6f240af34fe7f123e89fe3c12a5176ce4df318c74447dd'
+      'b813b4860a7042f850848e733f17fc15ea7730b4ac1b12c918cb4517dcd390c7';
+  static final BigInt _rsaN = BigInt.parse(_rsaModulusHex, radix: 16);
+  static final BigInt _rsaE = BigInt.from(65537);
+  static const int _rsaKeyBytes = 256;
+
+  // DER DigestInfo prefix for SHA-256 (RFC 8017 Section 9.2)
+  static const List<int> _sha256DigestInfoPrefix = [
+    0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86,
+    0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05,
+    0x00, 0x04, 0x20,
+  ];
 
   LicenseState _state = LicenseState.unauthenticated();
   LicenseState get state => _state;
   bool _isChecking = true;
   bool get isChecking => _isChecking;
 
+  String? _cachedMachineCode;
   String? _cachedDeviceHash;
 
   Future<void> init() async {
+    await getMachineCode();
     await checkLicense();
   }
 
-  /// Get or create a persistent 64-character SHA-256 device hash for single-device binding
-  Future<String> getDeviceHash() async {
-    if (_cachedDeviceHash != null && _cachedDeviceHash!.length == 64) {
-      return _cachedDeviceHash!;
+  /// Normalize a 16-char code into XXXX-XXXX-XXXX-XXXX format
+  static String normalizeMachineCode(String value) {
+    final raw = value.toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+    if (raw.length != 16) return '';
+    return '${raw.substring(0, 4)}-${raw.substring(4, 8)}-${raw.substring(8, 12)}-${raw.substring(12, 16)}';
+  }
+
+  static String _machineCodeFromDigest(List<int> digestBytes) {
+    final buf = StringBuffer();
+    for (int i = 0; i < 16; i++) {
+      final val = ((digestBytes[i * 2] & 0xff) << 8) | (digestBytes[i * 2 + 1] & 0xff);
+      buf.write(_machineAlphabet[val % _machineAlphabet.length]);
     }
+    final raw = buf.toString();
+    return '${raw.substring(0, 4)}-${raw.substring(4, 8)}-${raw.substring(8, 12)}-${raw.substring(12, 16)}';
+  }
+
+  /// Get deterministic hardware-bound Machine Code (e.g. XNAB-MANJ-8GHS-0PHS)
+  Future<String> getMachineCode() async {
+    if (_cachedMachineCode != null && _cachedMachineCode!.length == 19) {
+      return _cachedMachineCode!;
+    }
+
+    // 1. Try Android hardware identity via MethodChannel (survives reinstalls on same device)
+    if (Platform.isAndroid) {
+      try {
+        final rawId = await _storageChannel.invokeMethod<String>('getAndroidId');
+        if (rawId != null && rawId.trim().isNotEmpty && !rawId.startsWith('|')) {
+          final digest = sha256.convert(utf8.encode('$productId\u0000${rawId.trim()}')).bytes;
+          final code = _machineCodeFromDigest(digest);
+          _cachedMachineCode = code;
+          return code;
+        }
+      } catch (e) {
+        debugPrint('[LicenseService] getAndroidId fallback: $e');
+      }
+    }
+
+    // 2. Fallback: persist deterministic machine code in app documents directory
     try {
       final appDir = await getApplicationDocumentsDirectory();
-      final file = File(p.join(appDir.path, '.trabekprey_device_id'));
+      final file = File(p.join(appDir.path, '.trabekprey_machine_code'));
       if (await file.exists()) {
-        final content = (await file.readAsString()).trim();
-        if (RegExp(r'^[0-9a-f]{64}$').hasMatch(content)) {
-          _cachedDeviceHash = content;
-          return content;
+        final normalized = normalizeMachineCode(await file.readAsString());
+        if (normalized.isNotEmpty) {
+          _cachedMachineCode = normalized;
+          return normalized;
         }
       }
       final rand = Random.secure();
       final randomBytes = List<int>.generate(32, (_) => rand.nextInt(256));
-      final hash = sha256.convert(randomBytes).toString().toLowerCase();
-      await file.writeAsString(hash);
-      _cachedDeviceHash = hash;
-      return hash;
+      final digest = sha256.convert(randomBytes).bytes;
+      final code = _machineCodeFromDigest(digest);
+      await file.writeAsString(code);
+      _cachedMachineCode = code;
+      return code;
     } catch (_) {
-      final fallback = sha256.convert(utf8.encode('fallback_device_${DateTime.now().millisecondsSinceEpoch}')).toString();
-      _cachedDeviceHash = fallback;
-      return fallback;
+      final digest = sha256.convert(utf8.encode('fallback_${DateTime.now().millisecondsSinceEpoch}')).bytes;
+      final code = _machineCodeFromDigest(digest);
+      _cachedMachineCode = code;
+      return code;
     }
   }
 
-  static String _generateCodeVerifier() {
-    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~';
-    final rand = Random.secure();
-    return List.generate(43, (_) => chars[rand.nextInt(chars.length)]).join();
+  /// Backward-compatible 64-char hex device hash for bridge requests
+  Future<String> getDeviceHash() async {
+    if (_cachedDeviceHash != null && _cachedDeviceHash!.length == 64) {
+      return _cachedDeviceHash!;
+    }
+    final code = await getMachineCode();
+    _cachedDeviceHash = sha256.convert(utf8.encode('$productId:$code')).toString().toLowerCase();
+    return _cachedDeviceHash!;
   }
 
-  static String _generateCodeChallenge(String verifier) {
-    final bytes = ascii.encode(verifier);
-    final digest = sha256.convert(bytes);
-    return base64Url.encode(digest.bytes).replaceAll('=', '');
+  /// Extract payload.signature token even if user pasted the entire Admin message
+  static String extractLicenseToken(String rawText) {
+    final text = rawText.trim();
+    if (text.isEmpty) return '';
+    final tokenRegex = RegExp(r'([A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{100,})');
+    final direct = tokenRegex.firstMatch(text);
+    if (direct != null) return direct.group(1)!;
+    final compact = text.replaceAll(RegExp(r'\s+'), '');
+    final compactMatch = tokenRegex.firstMatch(compact);
+    if (compactMatch != null) return compactMatch.group(1)!;
+    return text;
   }
 
-  static String getMessageForCode(String code) {
-    switch (code) {
-      case 'NO_LICENSE':
-        return 'គណនី Gmail នេះមិនទាន់មាន License ទេ។ សូមទាក់ទង Admin ដើម្បី Activate។';
-      case 'DEVICE_MISMATCH':
-        return 'គណនីនេះត្រូវបានភ្ជាប់លើទូរសព្ទផ្សេងរួចហើយ (អនុញ្ញាតតែ ១ Device ប៉ុណ្ណោះ)!';
-      case 'LICENSE_SUSPENDED':
-        return 'License ត្រូវបានផ្អាកជាបណ្ដោះអាសន្ន។ សូមទាក់ទង Admin។';
-      case 'LICENSE_REVOKED':
-        return 'License ត្រូវបានដកហូត។ សូមទាក់ទង Admin។';
-      case 'LICENSE_EXPIRED':
-        return 'License បានផុតកំណត់ហើយ។ សូមទាក់ទង Admin ដើម្បីបន្តសុពលភាព។';
-      case 'SESSION_EXPIRED':
-        return 'ការចូលគណនីបានផុតកំណត់។ សូមសាកល្បងម្ដងទៀត។';
-      default:
-        return 'មិនអាចផ្ទៀងផ្ទាត់ License បានទេ ($code)។';
+  static List<int>? _b64urlDecode(String value) {
+    try {
+      final normalized = base64Url.normalize(value.trim());
+      return base64Url.decode(normalized);
+    } catch (_) {
+      return null;
     }
   }
 
-  /// Check license status online and verify device binding
+  static BigInt _bytesToBigInt(List<int> bytes) {
+    var result = BigInt.zero;
+    for (final b in bytes) {
+      result = (result << 8) | BigInt.from(b & 0xff);
+    }
+    return result;
+  }
+
+  static List<int> _bigIntToBytes(BigInt value, int length) {
+    final out = List<int>.filled(length, 0);
+    var v = value;
+    for (int i = length - 1; i >= 0; i--) {
+      out[i] = (v & BigInt.from(0xff)).toInt();
+      v = v >> 8;
+    }
+    if (v != BigInt.zero) {
+      return const [];
+    }
+    return out;
+  }
+
+  /// Verify RSASSA-PKCS1-v1_5 SHA-256 signature (matches jsrsasign SHA256withRSA)
+  static bool verifyRsaSha256Signature(List<int> messageBytes, List<int> signatureBytes) {
+    if (signatureBytes.length != _rsaKeyBytes) return false;
+    final sigInt = _bytesToBigInt(signatureBytes);
+    if (sigInt < BigInt.zero || sigInt >= _rsaN) return false;
+
+    final recoveredInt = sigInt.modPow(_rsaE, _rsaN);
+    final em = _bigIntToBytes(recoveredInt, _rsaKeyBytes);
+    if (em.length != _rsaKeyBytes) return false;
+
+    final digest = sha256.convert(messageBytes).bytes;
+    final t = <int>[..._sha256DigestInfoPrefix, ...digest];
+    final psLen = _rsaKeyBytes - t.length - 3;
+    if (psLen < 8) return false;
+
+    final expected = <int>[
+      0x00,
+      0x01,
+      ...List<int>.filled(psLen, 0xff),
+      0x00,
+      ...t,
+    ];
+    if (expected.length != em.length) return false;
+
+    var diff = 0;
+    for (int i = 0; i < em.length; i++) {
+      diff |= (em[i] ^ expected[i]);
+    }
+    return diff == 0;
+  }
+
+  /// Verify offline license code against email, device Machine Code, RSA key, tool ID, and expiry
+  LicenseActivationResult _verifyOfflinePayload({
+    required String email,
+    required String rawLicenseCode,
+    required String expectedMachineCode,
+    int? lastSeenAt,
+    required void Function(DateTime expiresAt, String cleanEmail, String token) onVerified,
+  }) {
+    final cleanEmail = email.trim().toLowerCase();
+    final emailRegex = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
+    if (cleanEmail.isEmpty || !emailRegex.hasMatch(cleanEmail)) {
+      return const LicenseActivationResult(
+        ok: false,
+        code: 'EMAIL_INVALID',
+        errorMessage: 'សូមបញ្ចូល Gmail ឱ្យបានត្រឹមត្រូវ (ឧ. example@gmail.com)។',
+      );
+    }
+
+    final token = extractLicenseToken(rawLicenseCode);
+    final parts = token.split('.');
+    if (parts.length != 2) {
+      return const LicenseActivationResult(
+        ok: false,
+        code: 'LICENSE_FORMAT_INVALID',
+        errorMessage: 'ទម្រង់ License Code មិនត្រឹមត្រូវទេ! សូម Copy License Code ពី Admin មកបញ្ចូលឱ្យពេញ។',
+      );
+    }
+
+    final payloadBytes = _b64urlDecode(parts[0]);
+    final sigBytes = _b64urlDecode(parts[1]);
+    if (payloadBytes == null || sigBytes == null) {
+      return const LicenseActivationResult(
+        ok: false,
+        code: 'LICENSE_FORMAT_INVALID',
+        errorMessage: 'License Code មិនត្រឹមត្រូវ ឬបាត់តួអក្សរ! សូម Copy មកបញ្ចូលម្ដងទៀត។',
+      );
+    }
+
+    // 1. Cryptographic RSA-2048 signature verification
+    if (!verifyRsaSha256Signature(payloadBytes, sigBytes)) {
+      return const LicenseActivationResult(
+        ok: false,
+        code: 'SIGNATURE_INVALID',
+        errorMessage: 'License Code មិនត្រឹមត្រូវ ឬមិនមែនសម្រាប់ App Download APK ទេ!',
+      );
+    }
+
+    // 2. Parse JSON payload
+    Map<String, dynamic> payload;
+    try {
+      final decoded = jsonDecode(utf8.decode(payloadBytes));
+      if (decoded is! Map<String, dynamic>) {
+        throw const FormatException('not map');
+      }
+      payload = decoded;
+    } catch (_) {
+      return const LicenseActivationResult(
+        ok: false,
+        code: 'PAYLOAD_INVALID',
+        errorMessage: 'ទិន្នន័យក្នុង License Code មិនត្រឹមត្រូវទេ!',
+      );
+    }
+
+    // 3. Tool ID verification
+    final payloadTool = (payload['tool'] as String? ?? '').trim();
+    if (payloadTool != productId) {
+      return const LicenseActivationResult(
+        ok: false,
+        code: 'TOOL_MISMATCH',
+        errorMessage: 'License Code នេះសម្រាប់កម្មវិធីផ្សេង មិនមែនសម្រាប់ App Download APK ទេ!',
+      );
+    }
+
+    // 4. Strict Gmail match
+    final payloadEmail = (payload['email'] as String? ?? '').trim().toLowerCase();
+    if (payloadEmail.isEmpty || payloadEmail != cleanEmail) {
+      return const LicenseActivationResult(
+        ok: false,
+        code: 'EMAIL_MISMATCH',
+        errorMessage: 'Gmail មិនត្រូវគ្នាជាមួយ License Code នេះទេ! សូមវាយ Gmail ឱ្យដូចអ្វីដែលបានផ្ញើទៅ Admin។',
+      );
+    }
+
+    // 5. Strict 1-Device Machine Code match
+    final payloadHwid = normalizeMachineCode(payload['hwid'] as String? ?? '');
+    if (payloadHwid.isEmpty || payloadHwid != expectedMachineCode) {
+      return const LicenseActivationResult(
+        ok: false,
+        code: 'DEVICE_MISMATCH',
+        errorMessage: 'License Code នេះសម្រាប់ទូរសព្ទផ្សេង (Code ១ ប្រើបានតែ ១ Device ប៉ុណ្ណោះ)!',
+      );
+    }
+
+    // 6. Expiry & clock rollback checks
+    final expNum = payload['exp'];
+    if (expNum is! num) {
+      return const LicenseActivationResult(
+        ok: false,
+        code: 'EXPIRY_INVALID',
+        errorMessage: 'កាលបរិច្ឆេទផុតកំណត់ក្នុង License មិនត្រឹមត្រូវទេ។',
+      );
+    }
+    final expUnix = expNum.toInt();
+    final nowUnix = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (nowUnix < _minReasonableUnixTime) {
+      return const LicenseActivationResult(
+        ok: false,
+        code: 'CLOCK_INVALID',
+        errorMessage: 'ម៉ោងលើទូរសព្ទមិនត្រឹមត្រូវ! សូមកំណត់ថ្ងៃខែឆ្នាំឱ្យត្រឹមត្រូវជាមុនសិន។',
+      );
+    }
+    if (lastSeenAt != null && nowUnix + _clockRollbackToleranceSeconds < lastSeenAt) {
+      return const LicenseActivationResult(
+        ok: false,
+        code: 'CLOCK_ROLLBACK',
+        errorMessage: 'រកឃើញការប្ដូរម៉ោងទូរសព្ទថយក្រោយ! សូមកំណត់ម៉ោងឱ្យត្រឹមត្រូវឡើងវិញ។',
+      );
+    }
+    if (nowUnix >= expUnix) {
+      return const LicenseActivationResult(
+        ok: false,
+        code: 'LICENSE_EXPIRED',
+        errorMessage: 'License បានផុតកំណត់ហើយ! សូមទាក់ទង Admin ដើម្បីបន្តសុពលភាព។',
+      );
+    }
+
+    final expiresAt = DateTime.fromMillisecondsSinceEpoch(expUnix * 1000, isUtc: true).toLocal();
+    onVerified(expiresAt, payloadEmail, token);
+    return const LicenseActivationResult(ok: true);
+  }
+
+  /// Activate with User Gmail + License Code from Admin
+  Future<LicenseActivationResult> activateLicense({
+    required String email,
+    required String licenseCode,
+  }) async {
+    final machineCode = await getMachineCode();
+    DateTime? verifiedExp;
+    String verifiedEmail = '';
+    String verifiedToken = '';
+
+    final result = _verifyOfflinePayload(
+      email: email,
+      rawLicenseCode: licenseCode,
+      expectedMachineCode: machineCode,
+      onVerified: (exp, cleanEmail, token) {
+        verifiedExp = exp;
+        verifiedEmail = cleanEmail;
+        verifiedToken = token;
+      },
+    );
+
+    if (!result.ok || verifiedExp == null) {
+      _state = LicenseState.unauthenticated(result.code, result.errorMessage, machineCode);
+      notifyListeners();
+      return result;
+    }
+
+    final nowUnix = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    await _saveCredentials(verifiedEmail, verifiedToken, nowUnix);
+    _state = LicenseState.active(
+      email: verifiedEmail,
+      machineCode: machineCode,
+      expiresAt: verifiedExp!,
+      isOffline: true,
+    );
+    notifyListeners();
+    return const LicenseActivationResult(ok: true);
+  }
+
+  /// Verify saved offline license on startup
   Future<LicenseState> checkLicense() async {
     _isChecking = true;
     notifyListeners();
 
+    final machineCode = await getMachineCode();
     try {
       final creds = await _loadSavedCredentials();
-      final refreshToken = creds['refresh_token'];
+      final savedEmail = creds['email'] as String?;
+      final savedCode = creds['license_code'] as String?;
+      final lastSeenRaw = creds['last_seen_at'];
+      final lastSeenAt = lastSeenRaw is num ? lastSeenRaw.toInt() : null;
 
-      if (refreshToken == null || refreshToken.isEmpty) {
-        _state = LicenseState.unauthenticated();
-        _isChecking = false;
-        notifyListeners();
+      if (savedEmail == null || savedEmail.isEmpty || savedCode == null || savedCode.isEmpty) {
+        _state = LicenseState.unauthenticated(null, null, machineCode);
         return _state;
       }
 
-      final devHash = await getDeviceHash();
-      final uri = Uri.parse('$serverUrl/api/v1/license/refresh');
-      final res = await http.post(
-        uri,
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'refresh_token': refreshToken,
-          'device_hash': devHash,
-        }),
-      ).timeout(const Duration(seconds: 12));
+      DateTime? verifiedExp;
+      String verifiedEmail = '';
+      String verifiedToken = '';
 
-      if (res.statusCode == 200) {
-        final data = jsonDecode(res.body);
-        final newLease = data['lease'] as String?;
-        final newRefreshToken = data['refresh_token'] as String? ?? refreshToken;
-        if (newLease != null) {
-          await _saveCredentials(newRefreshToken, newLease);
-          _applyLease(newLease);
-          _isChecking = false;
-          notifyListeners();
-          return _state;
-        }
+      final res = _verifyOfflinePayload(
+        email: savedEmail,
+        rawLicenseCode: savedCode,
+        expectedMachineCode: machineCode,
+        lastSeenAt: lastSeenAt,
+        onVerified: (exp, cleanEmail, token) {
+          verifiedExp = exp;
+          verifiedEmail = cleanEmail;
+          verifiedToken = token;
+        },
+      );
+
+      if (res.ok && verifiedExp != null) {
+        final nowUnix = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        final nextSeen = lastSeenAt != null && lastSeenAt > nowUnix ? lastSeenAt : nowUnix;
+        await _saveCredentials(verifiedEmail, verifiedToken, nextSeen);
+        _state = LicenseState.active(
+          email: verifiedEmail,
+          machineCode: machineCode,
+          expiresAt: verifiedExp!,
+          isOffline: true,
+        );
       } else {
-        try {
-          final data = jsonDecode(res.body);
-          final code = data['detail']?['code'] ?? 'LICENSE_DENIED';
-          final msg = data['detail']?['message'] ?? getMessageForCode(code);
-          await _clearCredentials();
-          _state = LicenseState.unauthenticated(code, msg);
-        } catch (_) {
-          await _clearCredentials();
-          _state = LicenseState.unauthenticated('AUTH_FAILED', 'សូមចូលគណនីឡើងវិញ');
-        }
-        _isChecking = false;
-        notifyListeners();
-        return _state;
+        _state = LicenseState.unauthenticated(res.code, res.errorMessage, machineCode);
       }
     } catch (_) {
-      // In case of momentary offline connection, verify local cached lease if still valid
-      final creds = await _loadSavedCredentials();
-      final cachedLease = creds['lease'];
-      if (cachedLease != null && cachedLease.isNotEmpty) {
-        final ok = _applyLeaseIfValid(cachedLease);
-        if (ok) {
-          _isChecking = false;
-          notifyListeners();
-          return _state;
-        }
-      }
-      _state = LicenseState.unauthenticated('NETWORK_ERROR', 'មិនអាចភ្ជាប់ទៅកាន់ម៉ាស៊ីនបម្រើ License បានទេ');
+      _state = LicenseState.unauthenticated(null, null, machineCode);
     } finally {
       _isChecking = false;
       notifyListeners();
@@ -235,310 +497,47 @@ class LicenseService with ChangeNotifier {
     return _state;
   }
 
-  bool _isExchanging = false;
-
-  Future<void> savePendingSession(AuthSessionInfo info) async {
-    try {
-      final appDir = await getApplicationDocumentsDirectory();
-      final file = File(p.join(appDir.path, '.trabekprey_pending_session'));
-      await file.writeAsString(jsonEncode(info.toJson()));
-    } catch (_) {}
-  }
-
-  Future<AuthSessionInfo?> loadPendingSession() async {
-    try {
-      final appDir = await getApplicationDocumentsDirectory();
-      final file = File(p.join(appDir.path, '.trabekprey_pending_session'));
-      if (await file.exists()) {
-        final data = jsonDecode(await file.readAsString());
-        final session = AuthSessionInfo.fromJson(data);
-        if (session.sessionId.isNotEmpty && session.verifier.isNotEmpty) {
-          return session;
-        }
-      }
-    } catch (_) {}
-    return null;
-  }
-
-  Future<void> clearPendingSession() async {
-    try {
-      final appDir = await getApplicationDocumentsDirectory();
-      final file = File(p.join(appDir.path, '.trabekprey_pending_session'));
-      if (await file.exists()) {
-        await file.delete();
-      }
-    } catch (_) {}
-  }
-
-  /// Start authentication session with PKCE and product binding
-  Future<AuthSessionInfo?> startLogin() async {
-    try {
-      final devHash = await getDeviceHash();
-      final verifier = _generateCodeVerifier();
-      final challenge = _generateCodeChallenge(verifier);
-
-      String devName = 'Android Phone';
-      try {
-        devName = 'Android (${Platform.operatingSystemVersion})';
-      } catch (_) {}
-
-      final uri = Uri.parse('$serverUrl/api/v1/auth/session');
-      final res = await http.post(
-        uri,
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'device_hash': devHash,
-          'device_name': devName,
-          'code_challenge': challenge,
-          'product_id': productId,
-        }),
-      ).timeout(const Duration(seconds: 12));
-
-      if (res.statusCode == 200) {
-        final data = jsonDecode(res.body);
-        final info = AuthSessionInfo(
-          sessionId: data['session_id'] ?? '',
-          pollToken: data['poll_token'] ?? '',
-          loginUrl: data['login_url'] ?? '',
-          verifier: verifier,
-        );
-        await savePendingSession(info);
-        return info;
-      }
-    } catch (_) {}
-    return null;
-  }
-
-  /// Poll server for authorization completion and exchange for tokens
-  Future<bool> pollLogin(AuthSessionInfo info) async {
-    if (_isExchanging) return false;
-    try {
-      final uri = Uri.parse('$serverUrl/api/v1/auth/poll');
-      final res = await http.post(
-        uri,
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'session_id': info.sessionId,
-          'poll_token': info.pollToken,
-        }),
-      ).timeout(const Duration(seconds: 10));
-
-      if (res.statusCode == 200) {
-        final data = jsonDecode(res.body);
-        final status = data['status'];
-        if (status == 'authorized') {
-          if (data['exchange_code'] != null) {
-            return await _exchangeCode(info.sessionId, data['exchange_code'], info.verifier);
-          } else if (data['already_used'] == true) {
-            final check = await checkLicense();
-            if (check.isLoggedIn) {
-              await clearPendingSession();
-              return true;
-            }
-          }
-        } else if (status == 'denied') {
-          final code = data['code'] ?? 'AUTH_DENIED';
-          if (code == 'SESSION_USED') {
-            final check = await checkLicense();
-            if (check.isLoggedIn) {
-              await clearPendingSession();
-              return true;
-            }
-          }
-          _state = LicenseState.unauthenticated(code, getMessageForCode(code));
-          notifyListeners();
-          return false;
-        }
-      }
-    } catch (_) {}
-    return false;
-  }
-
-  Future<bool> _exchangeCode(String sessionId, String exchangeCode, String verifier) async {
-    if (_isExchanging) return false;
-    _isExchanging = true;
-    try {
-      final uri = Uri.parse('$serverUrl/api/v1/auth/exchange');
-      for (int attempt = 0; attempt < 3; attempt++) {
-        try {
-          final res = await http.post(
-            uri,
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'session_id': sessionId,
-              'exchange_code': exchangeCode,
-              'code_verifier': verifier,
-            }),
-          ).timeout(const Duration(seconds: 12));
-
-          if (res.statusCode == 200) {
-            final data = jsonDecode(res.body);
-            final refreshToken = data['refresh_token'] as String?;
-            final lease = data['lease'] as String?;
-            if (refreshToken != null && lease != null) {
-              final parts = lease.split('.');
-              if (parts.isNotEmpty) {
-                final norm = base64Url.normalize(parts[0]);
-                final pData = jsonDecode(utf8.decode(base64Url.decode(norm))) as Map<String, dynamic>;
-                final leaseProduct = pData['product_id'] as String?;
-                if (leaseProduct != null && leaseProduct.isNotEmpty && leaseProduct != productId) {
-                  await _clearCredentials();
-                  _state = LicenseState.unauthenticated('PRODUCT_MISMATCH', 'License នេះសម្រាប់ $leaseProduct មិនមែនសម្រាប់ Trabekprey-DL Pro ទេ។');
-                  notifyListeners();
-                  return false;
-                }
-              }
-              await _saveCredentials(refreshToken, lease);
-              _applyLease(lease);
-              await clearPendingSession();
-              notifyListeners();
-              return true;
-            }
-          } else {
-            final creds = await _loadSavedCredentials();
-            if (creds['refresh_token'] != null) {
-              final check = await checkLicense();
-              if (check.isLoggedIn) {
-                await clearPendingSession();
-                return true;
-              }
-            }
-            final data = jsonDecode(res.body);
-            final code = data['detail']?['code'] ?? 'EXCHANGE_FAILED';
-            final msg = data['detail']?['message'] ?? getMessageForCode(code);
-            _state = LicenseState.unauthenticated(code, msg);
-            notifyListeners();
-            return false;
-          }
-        } catch (_) {
-          if (attempt == 2) rethrow;
-          await Future.delayed(const Duration(milliseconds: 700));
-        }
-      }
-    } catch (_) {
-      final creds = await _loadSavedCredentials();
-      if (creds['refresh_token'] != null) {
-        final check = await checkLicense();
-        if (check.isLoggedIn) {
-          await clearPendingSession();
-          return true;
-        }
-      }
-    } finally {
-      _isExchanging = false;
-    }
-    return false;
-  }
-
-  void _applyLease(String lease) {
-    try {
-      final parts = lease.split('.');
-      if (parts.isEmpty) return;
-      final normalized = base64Url.normalize(parts[0]);
-      final payloadJson = utf8.decode(base64Url.decode(normalized));
-      final data = jsonDecode(payloadJson) as Map<String, dynamic>;
-
-      final leaseProduct = data['product_id'] as String?;
-      if (leaseProduct != null && leaseProduct.isNotEmpty && leaseProduct != productId) {
-        _clearCredentials();
-        _state = LicenseState.unauthenticated('PRODUCT_MISMATCH', 'License នេះសម្រាប់ $leaseProduct មិនមែនសម្រាប់ Trabekprey-DL Pro ទេ។');
-        return;
-      }
-
-      final email = data['email'] as String? ?? 'User';
-      final expSec = data['expires_at'] as int?;
-      final DateTime exp = expSec != null
-          ? DateTime.fromMillisecondsSinceEpoch(expSec * 1000, isUtc: true).toLocal()
-          : DateTime.now().add(const Duration(days: 30));
-
-      final status = data['status'] as String? ?? 'active';
-      if (status == 'active' && exp.isAfter(DateTime.now())) {
-        _state = LicenseState.active(email: email, expiresAt: exp);
-      } else {
-        _state = LicenseState.unauthenticated('EXPIRED', 'License បានផុតកំណត់ហើយ');
-      }
-    } catch (_) {
-      _state = LicenseState.unauthenticated('CORRUPT_LEASE', 'ទិន្នន័យ License មិនត្រឹមត្រូវ');
-    }
-  }
-
-  bool _applyLeaseIfValid(String lease) {
-    try {
-      final parts = lease.split('.');
-      if (parts.isEmpty) return false;
-      final normalized = base64Url.normalize(parts[0]);
-      final payloadJson = utf8.decode(base64Url.decode(normalized));
-      final data = jsonDecode(payloadJson) as Map<String, dynamic>;
-
-      final leaseProduct = data['product_id'] as String?;
-      if (leaseProduct != null && leaseProduct.isNotEmpty && leaseProduct != productId) {
-        return false;
-      }
-
-      final email = data['email'] as String? ?? 'User';
-      final expSec = data['expires_at'] as int?;
-      final DateTime exp = expSec != null
-          ? DateTime.fromMillisecondsSinceEpoch(expSec * 1000, isUtc: true).toLocal()
-          : DateTime.now().add(const Duration(days: 30));
-
-      final status = data['status'] as String? ?? 'active';
-      if (status == 'active' && exp.isAfter(DateTime.now())) {
-        _state = LicenseState.active(email: email, expiresAt: exp, isOffline: true);
-        return true;
-      }
-    } catch (_) {}
-    return false;
-  }
-
+  /// Remove local license from this device
   Future<void> logout() async {
-    try {
-      final creds = await _loadSavedCredentials();
-      final refreshToken = creds['refresh_token'];
-      if (refreshToken != null && refreshToken.isNotEmpty) {
-        final uri = Uri.parse('$serverUrl/api/v1/license/logout');
-        await http.post(
-          uri,
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({'refresh_token': refreshToken}),
-        ).timeout(const Duration(seconds: 5));
-      }
-    } catch (_) {}
+    final machineCode = await getMachineCode();
     await _clearCredentials();
-    _state = LicenseState.unauthenticated();
+    _state = LicenseState.unauthenticated(null, null, machineCode);
     notifyListeners();
   }
 
-  Future<Map<String, String?>> _loadSavedCredentials() async {
-    try {
-      final appDir = await getApplicationDocumentsDirectory();
-      final file = File(p.join(appDir.path, '.trabekprey_license_data'));
-      if (await file.exists()) {
-        final data = jsonDecode(await file.readAsString());
-        return {
-          'refresh_token': data['refresh_token'] as String?,
-          'lease': data['lease'] as String?,
-        };
-      }
-    } catch (_) {}
-    return {'refresh_token': null, 'lease': null};
+  Future<File> _getCredsFile() async {
+    final appDir = await getApplicationDocumentsDirectory();
+    return File(p.join(appDir.path, '.trabekprey_offline_license.json'));
   }
 
-  Future<void> _saveCredentials(String refreshToken, String lease) async {
+  Future<void> _saveCredentials(String email, String licenseCode, int lastSeenAt) async {
     try {
-      final appDir = await getApplicationDocumentsDirectory();
-      final file = File(p.join(appDir.path, '.trabekprey_license_data'));
+      final file = await _getCredsFile();
       await file.writeAsString(jsonEncode({
-        'refresh_token': refreshToken,
-        'lease': lease,
-        'updated_at': DateTime.now().toIso8601String(),
+        'version': 2,
+        'email': email,
+        'license_code': licenseCode,
+        'last_seen_at': lastSeenAt,
       }));
     } catch (_) {}
   }
 
+  Future<Map<String, dynamic>> _loadSavedCredentials() async {
+    try {
+      final file = await _getCredsFile();
+      if (await file.exists()) {
+        final decoded = jsonDecode(await file.readAsString());
+        if (decoded is Map<String, dynamic>) {
+          return decoded;
+        }
+      }
+    } catch (_) {}
+    return {};
+  }
+
   Future<void> _clearCredentials() async {
     try {
-      final appDir = await getApplicationDocumentsDirectory();
-      final file = File(p.join(appDir.path, '.trabekprey_license_data'));
+      final file = await _getCredsFile();
       if (await file.exists()) {
         await file.delete();
       }
