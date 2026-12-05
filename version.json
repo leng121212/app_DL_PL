@@ -1,7 +1,7 @@
 {
-  "version": "1.2.5",
-  "versionCode": 27,
-  "changelog": "- ផ្ទាំង Auto Update លោតបង្ហាញភ្លាមៗនៅពីលើផ្ទាំង Login / Activate License តែម្ដង\n- បន្ថែមប៊ូតុងពិនិត្យ Version ថ្មីផ្ទាល់នៅលើផ្ទាំង Activate License\n- ប្រព័ន្ធ Activate License Offline (Machine Code ទម្រង់ XXXX-XXXX-XXXX-XXXX + Gmail)",
+  "version": "1.2.6",
+  "versionCode": 28,
+  "changelog": "- ជួសជុល BeePlaylet ឲ្យបង្ហាញកាតរឿង និងទាញយករឿងបានធម្មតាវិញ\n- ផ្ទាំង Auto Update លោតបង្ហាញភ្លាមៗនៅពីលើផ្ទាំង Login / Activate License តែម្ដង\n- ប្រព័ន្ធ Activate License Offline (Machine Code ទម្រង់ XXXX-XXXX-XXXX-XXXX + Gmail)",
   "downloadUrl": "https://github.com/leng121212/app_DL_PL/releases/latest/download/Trabekprey-DL-Pro-Release.apk",
   "forceUpdate": false
 }
