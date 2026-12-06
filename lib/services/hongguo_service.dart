@@ -1452,11 +1452,14 @@ class HongguoService {
       } catch (_) {}
     }
 
-    // 4. Fallback: ONLY if Bridge PC Server is explicitly verified active and online
+    // 4. Fallback: Auto-sync Bridge PC Server from Cloud if not yet connected
+    if (_isBridgeAvailable != true) {
+      await fetchAutoBridgeFromCloud();
+    }
     if (_isBridgeAvailable == true) {
       final bridgeUrl = await getBridgeUrl();
       if (vid.isNotEmpty && bridgeUrl.isNotEmpty && !bridgeUrl.contains('192.168.18.5')) {
-        return '$bridgeUrl/stream?vid=$vid&api_key=$apiKey';
+        return '$bridgeUrl/stream?vid=$vid&series_id=$seriesId&api_key=$apiKey';
       }
     }
 

@@ -45,6 +45,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    HongguoService.fetchAutoBridgeFromCloud();
     _loadCatalog();
 
     // Auto-check for update on startup (if not already prompted on LoginScreen)
