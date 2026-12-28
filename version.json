@@ -1,7 +1,7 @@
 {
-  "version": "1.2.7",
-  "versionCode": 29,
-  "changelog": "- ជួសជុលការភ្ជាប់ PC Server / Cloudflare Bridge ស្វ័យប្រវត្តិសម្រាប់ទាញយករឿង Hongguo ភាគ 6+\n- ជួសជុល BeePlaylet ឲ្យបង្ហាញកាតរឿង និងទាញយករឿងបានធម្មតាវិញ\n- ផ្ទាំង Auto Update លោតបង្ហាញភ្លាមៗនៅពីលើផ្ទាំង Login / Activate License",
+  "version": "1.2.8",
+  "versionCode": 30,
+  "changelog": "- ជួសជុលការភ្ជាប់ PC Server (Auto-Connect Cloudflare Tunnel) ដោយស្វ័យប្រវត្តិ ១០០%\n- ទាញយករឿង Hongguo បាន Full គ្រប់ភាគ 1080p ពេញលេញគ្រប់រឿង (លែងជាប់ត្រឹមភាគ ៥ ទៀតហើយ)\n- កែសម្រួលប្រព័ន្ធ Retry ពេល Link ផុតកំណត់ ឬ Server ប្ដូរ Tunnel ថ្មី",
   "downloadUrl": "https://github.com/leng121212/app_DL_PL/releases/latest/download/Trabekprey-DL-Pro-Release.apk",
   "forceUpdate": false
 }

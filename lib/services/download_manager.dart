@@ -344,7 +344,13 @@ class DownloadManager with ChangeNotifier {
       // 2. Resolve stream URL if missing or if it's an episode page link or bridge endpoint
       String? streamUrl = task.streamUrl;
 
-      final needsResolution = streamUrl == null ||
+      final isReadyBridgeStream = streamUrl != null &&
+          streamUrl.contains('/stream?vid=') &&
+          streamUrl.contains('series_id=') &&
+          HongguoService.isBridgeAvailable == true &&
+          !streamUrl.contains('192.168.18.5');
+
+      final needsResolution = !isReadyBridgeStream && (streamUrl == null ||
           streamUrl.isEmpty ||
           streamUrl.contains('/video_url') ||
           streamUrl.contains('/play?') ||
@@ -353,7 +359,7 @@ class DownloadManager with ChangeNotifier {
           streamUrl.contains('iqiyi.com') ||
           streamUrl.contains('/stream?vid=') ||
           streamUrl.contains('192.168.18.5') ||
-          streamUrl.endsWith('.html');
+          streamUrl.endsWith('.html'));
 
       if (needsResolution) {
         task.setStatus(TaskStatus.resolving);
@@ -828,15 +834,22 @@ class DownloadManager with ChangeNotifier {
 
         final response = await client.send(request).timeout(const Duration(seconds: 60));
 
-        // Re-resolve expired CDN token on 403 or 404
-        if ((response.statusCode == 403 || response.statusCode == 404) && attempt < maxAttempts) {
+        // Re-resolve expired CDN token or rotated Cloudflare tunnel on 403/404/502/503/530
+        if ((response.statusCode == 403 ||
+                response.statusCode == 404 ||
+                response.statusCode == 502 ||
+                response.statusCode == 503 ||
+                response.statusCode == 530) &&
+            attempt < maxAttempts) {
           String? refreshedUrl;
           if (task.platform == PlatformType.hongguo && task.seriesId != null) {
+            final isBridgeErr = response.statusCode >= 500 || streamUrl.contains('/stream?');
             refreshedUrl = await HongguoService.resolveEpisodeStream(
               task.seriesId!,
               task.vid ?? '',
               dramaTitle: task.dramaTitle,
               episodeIndex: task.episodeIndex,
+              forceRefreshBridge: isBridgeErr,
             );
           }
           if (refreshedUrl == null || refreshedUrl.isEmpty || refreshedUrl == streamUrl) {

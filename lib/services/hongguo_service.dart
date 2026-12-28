@@ -173,16 +173,24 @@ class HongguoService {
   static bool _isSyncingCloud = false;
   static bool? _cloudBridgeOnline;
   static String? _cloudBridgeError;
+  static DateTime? _lastCloudSyncAttempt;
 
   static bool? get isCloudBridgeOnline => _cloudBridgeOnline;
   static String? get cloudBridgeError => _cloudBridgeError;
 
   /// Fetch active Bridge Tunnel URL automatically from GitHub / Cloud Server
-  static Future<Map<String, dynamic>> fetchAutoBridgeFromCloud() async {
+  static Future<Map<String, dynamic>> fetchAutoBridgeFromCloud({bool force = false}) async {
     if (_isSyncingCloud) {
       return {'online': _cloudBridgeOnline ?? false, 'message': 'Sync in progress'};
     }
+    if (!force &&
+        _lastCloudSyncAttempt != null &&
+        DateTime.now().difference(_lastCloudSyncAttempt!) < const Duration(seconds: 12) &&
+        _cloudBridgeOnline == false) {
+      return {'online': false, 'message': _cloudBridgeError ?? 'PC Server មិនទាន់បើកនៅឡើយទេ'};
+    }
     _isSyncingCloud = true;
+    _lastCloudSyncAttempt = DateTime.now();
     try {
       // 1. Primary: Direct high-speed fetch from GitHub raw manifest (zero-config, always awake)
       try {
@@ -267,28 +275,30 @@ class HongguoService {
       return false;
     }
 
-    // 2. Standalone mode: Default to FALSE immediately without hanging
+    // 2. Test saved bridge URL first
     final saved = await getBridgeUrl();
-    if (saved.isEmpty || saved.contains('192.168.18.5')) {
-      _isBridgeAvailable = false;
-      _cloudBridgeOnline = false;
-      return false;
+    if (saved.isNotEmpty && !saved.contains('192.168.18.5')) {
+      final clean = saved.endsWith('/') ? saved.substring(0, saved.length - 1) : saved;
+      try {
+        final probeUri = Uri.parse('$clean/?api_key=$apiKey');
+        final res = await http.get(
+          probeUri,
+          headers: {'x-api-key': apiKey},
+        ).timeout(const Duration(milliseconds: 2500));
+        if (res.statusCode == 200) {
+          _isBridgeAvailable = true;
+          _cloudBridgeOnline = true;
+          _cloudBridgeError = null;
+          return true;
+        }
+      } catch (_) {}
     }
 
-    final clean = saved.endsWith('/') ? saved.substring(0, saved.length - 1) : saved;
-    try {
-      final probeUri = Uri.parse('$clean/?api_key=$apiKey');
-      final res = await http.get(
-        probeUri,
-        headers: {'x-api-key': apiKey},
-      ).timeout(const Duration(milliseconds: 2000));
-      if (res.statusCode == 200) {
-        _isBridgeAvailable = true;
-        _cloudBridgeOnline = true;
-        _cloudBridgeError = null;
-        return true;
-      }
-    } catch (_) {}
+    // 3. Auto-sync live Cloudflare Tunnel URL from GitHub bridge_info.json
+    final cloudRes = await fetchAutoBridgeFromCloud();
+    if (cloudRes['online'] == true) {
+      return true;
+    }
 
     _isBridgeAvailable = false;
     _cloudBridgeOnline = false;
@@ -1175,7 +1185,7 @@ class HongguoService {
             title: 'EP${epIndex.toString().padLeft(2, '0')}',
             vid: vid,
             chapterName: '🟢 Full HD (1080p)',
-            streamUrl: '$bridgeUrl/stream?vid=$vid&api_key=$apiKey',
+            streamUrl: '$bridgeUrl/stream?vid=${Uri.encodeQueryComponent(vid)}&series_id=${Uri.encodeQueryComponent(seriesId)}&ep=$epIndex&api_key=$apiKey',
           ),
         );
 
@@ -1370,14 +1380,30 @@ class HongguoService {
     return null;
   }
 
-  /// Resolve direct MP4 stream URL for a specific episode vid (supports direct Hongguo API & mirror fallback)
+  /// Resolve direct MP4 stream URL for a specific episode vid (prefers live PC Bridge for 100% Full 1080p episodes, with standalone fallback)
   static Future<String?> resolveEpisodeStream(
     String seriesId,
     String vid, {
     String? dramaTitle,
     int? episodeIndex,
+    bool forceRefreshBridge = false,
   }) async {
-    // 1. Direct Hongguo Web Play-Info API (Standalone on phone, 100% clean direct MP4)
+    // 0. Priority #1: Verified PC Bridge Server (100% Full Episodes 1080p via Node Studio multi_video_model)
+    if (forceRefreshBridge) {
+      await fetchAutoBridgeFromCloud(force: true);
+    }
+    final hasBridge = _isBridgeAvailable == true || await checkBridgeConnection();
+    if (hasBridge) {
+      final bridgeUrl = await getBridgeUrl();
+      if (bridgeUrl.isNotEmpty &&
+          !bridgeUrl.contains('192.168.18.5') &&
+          (vid.isNotEmpty || (episodeIndex != null && episodeIndex > 0))) {
+        final epParam = episodeIndex != null && episodeIndex > 0 ? '&ep=$episodeIndex' : '';
+        return '$bridgeUrl/stream?vid=${Uri.encodeQueryComponent(vid)}&series_id=${Uri.encodeQueryComponent(seriesId)}$epParam&api_key=$apiKey';
+      }
+    }
+
+    // 1. Standalone Fallback: Direct Hongguo Web Play-Info API (Free episodes on phone)
     if (vid.isNotEmpty) {
       final direct = await fetchHongguoDirectStream(seriesId, vid);
       if (direct != null && direct.isNotEmpty) {
