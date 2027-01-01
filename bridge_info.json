@@ -1,10 +1,10 @@
 {
   "is_online": true,
-  "bridge_url": "https://eng-spell-matching-appearance.trycloudflare.com",
+  "bridge_url": "https://flavor-reservation-sells-items.trycloudflare.com",
   "server_version": "1.2.6",
   "features": [
     "hongguo_vip",
     "dramabox_vip"
   ],
-  "updated_at": "2027-01-01 14:58:36"
+  "updated_at": "2027-01-01 14:59:41"
 }
